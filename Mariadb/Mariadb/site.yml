@@ -1,0 +1,6 @@
+---
+- name: Configure Database Server
+  hosts: db_servers
+  become: true
+  roles:
+    - mariadb_server

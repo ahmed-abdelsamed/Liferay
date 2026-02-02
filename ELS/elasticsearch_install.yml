@@ -1,0 +1,189 @@
+---
+- name: Install and Configure Elasticsearch 8 on Rocky Linux 9
+  hosts: all
+  become: yes
+  vars:
+    elastic_version: "8.13.0"
+    elastic_password: "YourSecureElasticPassword123!"
+    kibana_password: "YourSecureKibanaPassword123!"
+    cluster_name: "elasticsearch-cluster"
+    node_name: "node-1"
+    heap_size: "1g"
+    install_kibana: false
+  
+  tasks:
+    # Check Java
+    - name: Check if Java is installed
+      ansible.builtin.command:
+        cmd: java -version
+      register: java_check
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Install Java 17 if not present
+      ansible.builtin.yum:
+        name:
+          - java-17-openjdk
+          - java-17-openjdk-devel
+        state: present
+      when: java_check.rc != 0
+
+    - name: Set JAVA_HOME
+      ansible.builtin.lineinfile:
+        path: /etc/profile.d/java.sh
+        line: "export JAVA_HOME={{ ansible_facts.env.JAVA_HOME | default('/usr/lib/jvm/java-17-openjdk') }}"
+        create: yes
+
+    # Import Elasticsearch GPG key
+    - name: Import Elasticsearch GPG key
+      ansible.builtin.rpm_key:
+        key: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+        state: present
+
+    # Create Elasticsearch repository
+    - name: Create Elasticsearch repository
+      ansible.builtin.copy:
+        dest: /etc/yum.repos.d/elasticsearch.repo
+        content: |
+          [elasticsearch-8.x]
+          name=Elasticsearch repository for 8.x packages
+          baseurl=https://artifacts.elastic.co/packages/8.x/yum
+          gpgcheck=1
+          gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch
+          enabled=1
+          autorefresh=1
+          type=rpm-md
+        owner: root
+        group: root
+        mode: '0644'
+
+    # Install Elasticsearch
+    - name: Install Elasticsearch
+      ansible.builtin.yum:
+        name: "elasticsearch-{{ elastic_version }}"
+        state: present
+        update_cache: yes
+
+    # Configure Elasticsearch
+    - name: Configure Elasticsearch
+      ansible.builtin.template:
+        src: elasticsearch.yml.j2
+        dest: /etc/elasticsearch/elasticsearch.yml
+        owner: root
+        group: elasticsearch
+        mode: '0640'
+
+    - name: Configure JVM options
+      ansible.builtin.copy:
+        dest: /etc/elasticsearch/jvm.options.d/heap.options
+        content: |
+          -Xms{{ heap_size }}
+          -Xmx{{ heap_size }}
+        owner: root
+        group: elasticsearch
+        mode: '0640'
+
+    # Configure system settings
+    - name: Increase virtual memory limits
+      ansible.builtin.sysctl:
+        name: vm.max_map_count
+        value: '262144'
+        state: present
+        reload: yes
+    ## Create Directory
+    - name: Ensure the directory exists
+      ansible.builtin.file:
+        path:  /etc/systemd/system/elasticsearch.service.d
+        state: directory
+
+    - name: Configure systemd limits
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/elasticsearch.service.d/override.conf
+        content: |
+          [Service]
+          LimitMEMLOCK=infinity
+          LimitNOFILE=65535
+          LimitNPROC=4096
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Create data directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: elasticsearch
+        group: elasticsearch
+        mode: '0750'
+      loop:
+        - /var/lib/elasticsearch
+        - /var/log/elasticsearch
+
+    # Start Elasticsearch
+    - name: Start and enable Elasticsearch
+      ansible.builtin.systemd:
+        name: elasticsearch
+        state: started
+        enabled: yes
+        daemon_reload: yes
+
+    - name: Wait for Elasticsearch to be ready
+      ansible.builtin.wait_for:
+        host: localhost
+        port: 9200
+        delay: 5
+        timeout: 60
+
+    # Setup passwords
+
+    - name: Set permanent password
+      ansible.builtin.uri:
+        url: "http://localhost:9200/_security/user/elastic/_password"
+        method: POST
+        user: elastic
+        password: "{{ temp_password }}"
+        force_basic_auth: yes
+        body_format: json
+        body:
+          password: "{{ elastic_password }}"
+        status_code: 200
+        validate_certs: no
+      when: temp_password is defined
+
+    # Verify installation
+    - name: Verify Elasticsearch is running
+      ansible.builtin.uri:
+        url: http://localhost:9200/_cluster/health
+        user: elastic
+        password: "{{ elastic_password }}"
+        force_basic_auth: yes
+        status_code: 200
+        validate_certs: no
+      register: health_check
+
+    - name: Display cluster health
+      ansible.builtin.debug:
+        msg: "Elasticsearch cluster health: {{ health_check.json.status }}"
+
+    # Install Kibana if requested
+    - name: Install Kibana
+      ansible.builtin.yum:
+        name: "kibana-{{ elastic_version }}"
+        state: present
+      when: install_kibana
+
+    - name: Configure Kibana
+      ansible.builtin.template:
+        src: kibana.yml.j2
+        dest: /etc/kibana/kibana.yml
+        owner: root
+        group: kibana
+        mode: '0640'
+      when: install_kibana
+
+    - name: Start Kibana
+      ansible.builtin.systemd:
+        name: kibana
+        state: started
+        enabled: yes
+      when: install_kibana

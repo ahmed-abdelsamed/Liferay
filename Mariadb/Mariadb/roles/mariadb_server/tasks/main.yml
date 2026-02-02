@@ -1,0 +1,46 @@
+# tasks file for mariadb_server
+---
+- name: Enable MariaDB 10.2 module stream (Rocky 9 default)
+  ansible.builtin.dnf:
+    name: '@mariadb:10.2'
+    state: present
+
+- name: Install MariaDB Server and PyMySQL
+  ansible.builtin.dnf:
+    name: 
+      - mariadb-server
+      - python3-PyMySQL
+    state: present
+
+- name: Start and enable MariaDB service
+  ansible.builtin.systemd:
+    name: mariadb
+    state: started
+    enabled: true
+
+- name: Update MariaDB root password
+  community.mysql.mysql_user:
+    name: root
+    host: localhost
+    password: "{{ mariadb_root_password }}"
+    login_unix_socket: /var/lib/mysql/mysql.sock
+    check_implicit_admin: true
+    state: present
+
+- name: Create application databases
+  community.mysql.mysql_db:
+    name: "{{ item.name }}"
+    state: present
+    login_user: root
+    login_password: "{{ mariadb_root_password }}"
+  loop: "{{ mariadb_databases }}"
+
+- name: Create application users
+  community.mysql.mysql_user:
+    name: "{{ item.name }}"
+    password: "{{ item.password }}"
+    priv: "{{ item.priv }}"
+    state: present
+    login_user: root
+    login_password: "{{ mariadb_root_password }}"
+  loop: "{{ mariadb_users }}"

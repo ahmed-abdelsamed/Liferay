@@ -1,0 +1,9 @@
+---
+# defaults/main.yml for mariadb_server
+mariadb_root_password: "Passw0rd!"
+mariadb_databases:
+  - name: my_app_db
+mariadb_users:
+  - name: app_user
+    password: "Passw0rd!"
+    priv: "my_app_db.*:ALL"
